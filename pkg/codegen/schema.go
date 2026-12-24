@@ -12,6 +12,8 @@ import (
 	"strings"
 
 	"github.com/getkin/kin-openapi/openapi3"
+
+	"github.com/oapi-codegen/oapi-codegen/v2/pkg/util"
 )
 
 // Schema describes an OpenAPI schema, with lots of helper fields to use in the
@@ -2179,7 +2181,7 @@ func resolvePropertyGoFieldNameCollisions(schema *Schema, path []string) error {
 			// derives nothing, and the field would be generated as an
 			// embedded one that encoding/json ignores.
 			return fmt.Errorf("%s: property '%s' derives an empty Go field name; please use x-go-name to give it one",
-				where, p.JsonFieldName)
+				where, p.JsonFieldName())
 		}
 		if name == "_" {
 			// A struct may declare any number of blank fields.
@@ -2368,6 +2370,24 @@ func GenStructFromSchema(schema Schema) string {
 	return strings.Join(objectParts, "\n")
 }
 
+// parameterJSONContent returns the media type object when the parameter has
+// exactly one content entry and that entry is a JSON media type (application/json
+// or a +json suffix such as application/vnd.api+json). Otherwise it returns
+// false. ParameterDefinition.IsJson and paramToGoType both use this so the
+// generated Go type matches how servers and clients decode the parameter.
+func parameterJSONContent(param *openapi3.Parameter) (*openapi3.MediaType, bool) {
+	if param == nil || len(param.Content) != 1 {
+		return nil, false
+	}
+	for mediaType, mt := range param.Content {
+		if util.IsMediaTypeJson(mediaType) {
+			return mt, true
+		}
+		return nil, false
+	}
+	return nil, false
+}
+
 // This constructs a Go type for a parameter, looking at either the schema or
 // the content, whichever is available
 func paramToGoType(param *openapi3.Parameter, path []string) (Schema, error) {
@@ -2380,20 +2400,11 @@ func paramToGoType(param *openapi3.Parameter, path []string) (Schema, error) {
 		return GenerateGoSchema(param.Schema, path)
 	}
 
-	// At this point, we have a content type. We know how to deal with
-	// application/json, but if multiple formats are present, we can't do anything,
-	// so we'll return the parameter as a string, not bothering to decode it.
-	if len(param.Content) > 1 {
-		return Schema{
-			GoType:      "string",
-			Description: StringToGoComment(param.Description),
-		}, nil
-	}
-
-	// Otherwise, look for application/json in there
-	mt, found := param.Content["application/json"]
-	if !found {
-		// If we don't have json, it's a string
+	// At this point, we have a content type. We decode a single JSON media
+	// type (including +json types). Multiple formats, or a single non-JSON
+	// format, are left as a string so the caller can decode them.
+	mt, ok := parameterJSONContent(param)
+	if !ok {
 		return Schema{
 			GoType:      "string",
 			Description: StringToGoComment(param.Description),

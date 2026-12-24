@@ -1230,6 +1230,113 @@ func TestParameterDefinitionSchemaType(t *testing.T) {
 	assert.Nil(t, paramWithTypes(&openapi3.Types{"string"}).SchemaTypes())
 }
 
+func TestParamToGoTypeJSONMediaTypes(t *testing.T) {
+	resetGlobalState(t)
+
+	objectSchema := &openapi3.SchemaRef{Value: &openapi3.Schema{
+		Type: &openapi3.Types{"object"},
+		Properties: openapi3.Schemas{
+			"name": &openapi3.SchemaRef{Value: &openapi3.Schema{Type: &openapi3.Types{"string"}}},
+		},
+	}}
+
+	contentParam := func(mediaTypes ...string) *openapi3.Parameter {
+		content := make(openapi3.Content, len(mediaTypes))
+		for _, mediaType := range mediaTypes {
+			content[mediaType] = &openapi3.MediaType{Schema: objectSchema}
+		}
+		return &openapi3.Parameter{Name: "filter", In: "query", Content: content}
+	}
+
+	tests := []struct {
+		name       string
+		param      *openapi3.Parameter
+		wantString bool
+		wantObject bool
+		wantErr    string
+	}{
+		{
+			name:       "schema object uses the schema type",
+			param:      &openapi3.Parameter{Name: "filter", Schema: objectSchema},
+			wantObject: true,
+		},
+		{
+			name:       "application/json uses the schema type",
+			param:      contentParam("application/json"),
+			wantObject: true,
+		},
+		{
+			name:       "application/vnd.api+json uses the schema type",
+			param:      contentParam("application/vnd.api+json"),
+			wantObject: true,
+		},
+		{
+			name:       "application/json-patch+json uses the schema type",
+			param:      contentParam("application/json-patch+json"),
+			wantObject: true,
+		},
+		{
+			name:       "application/json with parameters uses the schema type",
+			param:      contentParam("application/json; charset=utf-8"),
+			wantObject: true,
+		},
+		{
+			name:       "text/plain stays a string",
+			param:      contentParam("text/plain"),
+			wantString: true,
+		},
+		{
+			name:       "application/notjson stays a string",
+			param:      contentParam("application/notjson"),
+			wantString: true,
+		},
+		{
+			name:       "multiple JSON content types stay a string",
+			param:      contentParam("application/json", "application/vnd.api+json"),
+			wantString: true,
+		},
+		{
+			name:       "JSON plus a non-JSON content type stays a string",
+			param:      contentParam("application/json", "text/plain"),
+			wantString: true,
+		},
+		{
+			name:    "missing schema and content is an error",
+			param:   &openapi3.Parameter{Name: "filter"},
+			wantErr: "parameter 'filter' has no schema or content",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resetGlobalState(t)
+
+			got, err := paramToGoType(tt.param, []string{"SearchParams", "Filter"})
+			if tt.wantErr != "" {
+				require.EqualError(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+
+			if tt.wantString {
+				assert.Equal(t, "string", got.GoType)
+			}
+			if tt.wantObject {
+				assert.NotEqual(t, "string", got.GoType)
+				assert.Contains(t, got.GoType, "struct")
+				require.Len(t, got.Properties, 1)
+				assert.Equal(t, "name", got.Properties[0].SpecName)
+			}
+
+			if tt.param.Content != nil {
+				pd := ParameterDefinition{Spec: tt.param, Schema: got}
+				assert.Equal(t, tt.wantObject, pd.IsJson(),
+					"IsJson must agree with paramToGoType for content parameters")
+			}
+		})
+	}
+}
+
 // fieldNames returns the Go field name of each of schema's properties, by JSON
 // name.
 func fieldNames(schema Schema) map[string]string {

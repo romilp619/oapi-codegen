@@ -135,15 +135,8 @@ func (pd *ParameterDefinition) JsonTag() string {
 }
 
 func (pd *ParameterDefinition) IsJson() bool {
-	p := pd.Spec
-	if len(p.Content) == 1 {
-		for k := range p.Content {
-			if util.IsMediaTypeJson(k) {
-				return true
-			}
-		}
-	}
-	return false
+	_, ok := parameterJSONContent(pd.Spec)
+	return ok
 }
 
 func (pd *ParameterDefinition) IsPassThrough() bool {

@@ -1568,3 +1568,203 @@ webhooks:
 		assert.Contains(t, code, `fmt.Errorf("header parameter X-Signature is required, but not found")`)
 	})
 }
+
+// TestGenerateParameterJSONMediaTypes is a regression test for
+// https://github.com/oapi-codegen/oapi-codegen/issues/2732: a parameter whose
+// content type is JSON other than application/json (for example
+// application/vnd.api+json) was generated as string while the server decoded
+// it as JSON, so every object value was answered with 400.
+func TestGenerateParameterJSONMediaTypes(t *testing.T) {
+	const spec = `
+openapi: 3.0.3
+info: {title: Example, version: "1"}
+paths:
+  /search:
+    get:
+      operationId: search
+      parameters:
+        - name: filter
+          in: query
+          required: true
+          content:
+            application/vnd.api+json:
+              schema:
+                type: object
+                properties:
+                  name: {type: string}
+      responses:
+        "204": {description: OK}
+  /json:
+    get:
+      operationId: searchJSON
+      parameters:
+        - name: filter
+          in: query
+          required: true
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  name: {type: string}
+      responses:
+        "204": {description: OK}
+  /charset:
+    get:
+      operationId: searchCharset
+      parameters:
+        - name: filter
+          in: query
+          required: true
+          content:
+            application/json; charset=utf-8:
+              schema:
+                type: object
+                properties:
+                  name: {type: string}
+      responses:
+        "204": {description: OK}
+  /plain:
+    get:
+      operationId: searchPlain
+      parameters:
+        - name: filter
+          in: query
+          required: true
+          content:
+            text/plain:
+              schema:
+                type: string
+      responses:
+        "204": {description: OK}
+  /multi:
+    get:
+      operationId: searchMulti
+      parameters:
+        - name: filter
+          in: query
+          required: true
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  name: {type: string}
+            application/vnd.api+json:
+              schema:
+                type: object
+                properties:
+                  name: {type: string}
+      responses:
+        "204": {description: OK}
+  /path/{filter}:
+    get:
+      operationId: searchPath
+      parameters:
+        - name: filter
+          in: path
+          required: true
+          content:
+            application/vnd.api+json:
+              schema:
+                type: object
+                properties:
+                  name: {type: string}
+      responses:
+        "204": {description: OK}
+  /header:
+    get:
+      operationId: searchHeader
+      parameters:
+        - name: X-Filter
+          in: header
+          required: true
+          content:
+            application/vnd.api+json:
+              schema:
+                type: object
+                properties:
+                  name: {type: string}
+      responses:
+        "204": {description: OK}
+  /cookie:
+    get:
+      operationId: searchCookie
+      parameters:
+        - name: filter
+          in: cookie
+          required: true
+          content:
+            application/vnd.api+json:
+              schema:
+                type: object
+                properties:
+                  name: {type: string}
+      responses:
+        "204": {description: OK}
+  /component:
+    get:
+      operationId: searchComponent
+      parameters:
+        - $ref: '#/components/parameters/Filter'
+      responses:
+        "204": {description: OK}
+components:
+  parameters:
+    Filter:
+      name: filter
+      in: query
+      required: true
+      content:
+        application/vnd.api+json:
+          schema:
+            type: object
+            properties:
+              name: {type: string}
+`
+	code := generateFromSpec(t, spec, Configuration{
+		PackageName: "api",
+		Generate: GenerateOptions{
+			Models:        true,
+			StdHTTPServer: true,
+			Client:        true,
+		},
+	})
+
+	inlineFilter := "Filter struct {\n\t\tName *string `json:\"name,omitempty\"`\n\t} `form:\"filter\" json:\"filter\"`"
+	assertGeneratedContains(t, code, "type SearchParams struct {\n\t"+inlineFilter+"\n}")
+	assertGeneratedContains(t, code, "type SearchJSONParams struct {\n\t"+inlineFilter+"\n}")
+	assertGeneratedContains(t, code, "type SearchCharsetParams struct {\n\t"+inlineFilter+"\n}")
+	assertGeneratedContains(t, code, "type SearchCookieParams struct {\n\t"+inlineFilter+"\n}")
+	assertGeneratedContains(t, code, "type SearchPlainParams struct {\n\tFilter string `form:\"filter\" json:\"filter\"`\n}")
+	assertGeneratedContains(t, code, "type SearchMultiParams struct {\n\tFilter string `form:\"filter\" json:\"filter\"`\n}")
+	assertGeneratedContains(t, code, "type Filter struct {\n\tName *string `json:\"name,omitempty\"`\n}")
+	assertGeneratedContains(t, code, "type SearchComponentParams struct {\n\tFilter Filter `form:\"filter\" json:\"filter\"`\n}")
+	if strings.Contains(code, "type SearchParams struct {\n\tFilter string `form:\"filter\" json:\"filter\"`\n}") {
+		t.Fatal("application/vnd.api+json query parameter was generated as string")
+	}
+
+	// The std-http server must unmarshal the +json query parameter into the
+	// schema type, matching IsJson, rather than into a string.
+	assertGeneratedContains(t, code, "var value struct {\n\t\t\tName *string `json:\"name,omitempty\"`\n\t\t}")
+	assertGeneratedContains(t, code, "err = runtime.JSONUnmarshal([]byte(paramValue), &value)")
+	assertGeneratedContains(t, code, "params.Filter = value")
+
+	// Path, header, and cookie parameters with +json content are decoded as JSON too.
+	assertGeneratedContains(t, code, "var filter struct {\n\t\tName *string `json:\"name,omitempty\"`\n\t}")
+	assertGeneratedContains(t, code, "err = runtime.JSONUnmarshal([]byte(r.PathValue(\"filter\")), &filter)")
+	assertGeneratedContains(t, code, "var XFilter struct {\n\t\t\tName *string `json:\"name,omitempty\"`\n\t\t}")
+	assertGeneratedContains(t, code, "err = runtime.JSONUnmarshal([]byte(valueList[0]), &XFilter)")
+	assertGeneratedContains(t, code, "err = runtime.JSONUnmarshal([]byte(decoded), &value)")
+
+	// The client JSON-encodes the typed +json query parameter.
+	assertGeneratedContains(t, code, "func NewSearchRequest(server string, params *SearchParams)")
+	assertGeneratedContains(t, code, "if queryParamBuf, err := runtime.JSONMarshal(params.Filter); err != nil {")
+}
+
+func assertGeneratedContains(t *testing.T, code, snippet string) {
+	t.Helper()
+	if !strings.Contains(code, snippet) {
+		t.Fatalf("generated code missing snippet:\n%s", snippet)
+	}
+}
